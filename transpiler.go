@@ -12,6 +12,7 @@ import (
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
+	"github.com/pgx-contrib/pgxquery"
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
 
@@ -48,42 +49,19 @@ func isInfixPredicate(fn string) bool {
 // using the default backslash escape character.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-// Option configures a Where call.
-type Option func(*config)
-
-type config struct {
-	columns     map[string]string
-	functions   map[string]string
-	paramOffset int
-}
-
-// WithColumns supplies the fail-closed AIP-path → DB-column allow-list.
-// Any ident in the AST that is absent from columns causes an error.
-// Dotted paths (e.g. "address.city") are looked up by their full path.
-// When omitted, every ident in the AST errors.
-func WithColumns(columns map[string]string) Option {
-	return func(c *config) { c.columns = columns }
-}
-
-// WithFunctions registers aliases that are normalized to canonical CEL
-// function names before dispatch. Use this to feed in ASTs produced by
-// parsers other than cel-go — for example einride/aip-go emits "=" /
-// "AND" / "NOT" instead of operators.Equals / LogicalAnd / LogicalNot.
+// NewQueryRewriter transpiles ast via [Where] and wraps the resulting
+// fragment and positional arguments in a [pgxquery.QueryRewriter] that
+// substitutes `/* ... query.where ... */` sentinels in SQL.
 //
-// Each map entry is alias → canonical, where canonical is one of the
-// names recognized by Where (typically a value from the cel-go
-// operators package). Function names absent from the map are used
-// unchanged; aliases are not chained.
-func WithFunctions(functions map[string]string) Option {
-	return func(c *config) { c.functions = functions }
-}
-
-// WithParamOffset sets the number of the first emitted placeholder.
-// Placeholders are then numbered offset, offset+1, ... so callers can
-// splice the fragment into a query that already has earlier bound
-// values. Defaults to 1; values below 1 make Where return an error.
-func WithParamOffset(n int) Option {
-	return func(c *config) { c.paramOffset = n }
+// Because [pgxquery.QueryRewriter] automatically shifts local $1, $2, ...
+// placeholders past the base query's arguments, leave [WithParamOffset] at its
+// default of 1 when calling NewQueryRewriter.
+func NewQueryRewriter(ast *cel.Ast, opts ...Option) (*pgxquery.QueryRewriter, error) {
+	sql, args, err := Where(ast, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return pgxquery.New(pgxquery.WithWhere(sql, args...)), nil
 }
 
 // Where turns ast into a Postgres boolean expression plus the bound
@@ -98,7 +76,7 @@ func WithParamOffset(n int) Option {
 // keyword.
 //
 // Configure resolution, aliasing and placeholder numbering via
-// WithColumns, WithFunctions and WithParamOffset.
+// [WithColumns], [WithFunctions] and [WithParamOffset].
 func Where(ast *cel.Ast, opts ...Option) (string, []any, error) {
 	if ast == nil {
 		return "", nil, nil
@@ -110,10 +88,7 @@ func Where(ast *cel.Ast, opts ...Option) (string, []any, error) {
 	if out := ast.OutputType(); !isBoolType(out) {
 		return "", nil, fmt.Errorf("pgxcel: expression must evaluate to bool, got %s", out)
 	}
-	cfg := config{paramOffset: 1}
-	for _, opt := range opts {
-		opt(&cfg)
-	}
+	cfg := newConfig(opts...)
 	if cfg.paramOffset < 1 {
 		return "", nil, fmt.Errorf("pgxcel: param offset must be at least 1, got %d", cfg.paramOffset)
 	}
@@ -135,6 +110,9 @@ type transpiler struct {
 
 // isBoolType reports whether t is bool, nullable bool or dyn.
 func isBoolType(t *types.Type) bool {
+	if t == nil {
+		return false
+	}
 	return t.IsExactType(types.BoolType) ||
 		t.IsExactType(types.NewNullableType(types.BoolType)) ||
 		t.Kind() == types.DynKind
@@ -271,7 +249,7 @@ func (t *transpiler) transpileIdent(e *exprpb.Expr) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown field %q", path)
 	}
-	return quoteIdent(col), nil
+	return quoteIdent(col)
 }
 
 // identPath reconstructs a dotted path (e.g. "address.city") from a
@@ -643,12 +621,19 @@ func parseDuration(s string) (any, error) {
 
 // quoteIdent quotes each dot-separated segment of a column path as a
 // Postgres identifier. Embedded double quotes are escaped by doubling,
-// matching pg_quote_ident semantics.
-func quoteIdent(path string) string {
+// matching pg_quote_ident semantics. Empty column names or empty
+// dot-separated segments are rejected.
+func quoteIdent(path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("empty column name")
+	}
 	parts := strings.Split(path, ".")
 	out := make([]string, len(parts))
 	for i, p := range parts {
+		if p == "" {
+			return "", fmt.Errorf("empty identifier segment in column %q", path)
+		}
 		out[i] = `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
 	}
-	return strings.Join(out, ".")
+	return strings.Join(out, "."), nil
 }
