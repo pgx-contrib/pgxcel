@@ -1,8 +1,11 @@
 # pgxcel
 
+[![CI](https://github.com/pgx-contrib/pgxcel/actions/workflows/ci.yml/badge.svg)](https://github.com/pgx-contrib/pgxcel/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/pgx-contrib/pgxcel?include_prereleases)](https://github.com/pgx-contrib/pgxcel/releases)
 [![Go Reference](https://pkg.go.dev/badge/github.com/pgx-contrib/pgxcel.svg)](https://pkg.go.dev/github.com/pgx-contrib/pgxcel)
 [![License](https://img.shields.io/github/license/pgx-contrib/pgxcel)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![pgx](https://img.shields.io/badge/pgx-v5-blue)](https://github.com/jackc/pgx)
 
 `pgxcel` converts a checked [CEL](https://github.com/google/cel-go) AST into
 a Postgres `WHERE` fragment with positional bind placeholders. It is
@@ -41,6 +44,26 @@ columns := map[string]string{
 where, args, err := pgxcel.Where(ast, pgxcel.WithColumns(columns))
 // where: ("users"."name" = $1 AND "users"."age" > $2)
 // args:  []any{"Alice", int64(30)}
+```
+
+To splice the filter directly into a pgx query using
+[pgxquery](https://github.com/pgx-contrib/pgxquery) sentinels, use
+`NewQueryRewriter`:
+
+```go
+rw, err := pgxcel.NewQueryRewriter(ast, pgxcel.WithColumns(columns))
+if err != nil {
+    return err
+}
+
+rows, err := pool.Query(ctx,
+    `SELECT id, name
+       FROM users
+      WHERE tenant_id = $1
+        /* AND query.where */`,
+    rw,
+    42,
+)
 ```
 
 ### Options

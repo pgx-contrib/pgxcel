@@ -907,3 +907,44 @@ var _ = Describe("parsing helpers", func() {
 		Entry("double dot", "users..name", "empty identifier segment"),
 	)
 })
+
+var _ = Describe("NewQueryRewriter", func() {
+	It("returns a pgxquery.QueryRewriter that substitutes query.where and shifts placeholders", func(ctx SpecContext) {
+		ast := mustCompile(`name == "Alice" && age > 30`,
+			cel.Variable("name", cel.StringType),
+			cel.Variable("age", cel.IntType))
+
+		rw, err := NewQueryRewriter(ast, WithColumns(map[string]string{
+			"name": "users.name",
+			"age":  "users.age",
+		}))
+		Expect(err).NotTo(HaveOccurred())
+
+		sql, args, err := rw.RewriteQuery(ctx, nil,
+			"SELECT id FROM users WHERE tenant_id = $1 /* AND query.where */",
+			[]any{42},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sql).To(Equal(`SELECT id FROM users WHERE tenant_id = $1 AND ("users"."name" = $2 AND "users"."age" > $3)`))
+		Expect(args).To(Equal([]any{42, "Alice", int64(30)}))
+	})
+
+	It("drops the query.where sentinel when ast is nil", func(ctx SpecContext) {
+		rw, err := NewQueryRewriter(nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		sql, args, err := rw.RewriteQuery(ctx, nil,
+			"SELECT id FROM users WHERE tenant_id = $1 /* AND query.where */",
+			[]any{42},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sql).To(Equal("SELECT id FROM users WHERE tenant_id = $1 "))
+		Expect(args).To(Equal([]any{42}))
+	})
+
+	It("propagates Where errors", func() {
+		ast := mustCompile(`name == "Alice"`, cel.Variable("name", cel.StringType))
+		_, err := NewQueryRewriter(ast)
+		Expect(err).To(MatchError(ContainSubstring(`unknown field "name"`)))
+	})
+})
