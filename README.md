@@ -2,7 +2,7 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/pgx-contrib/pgxcel.svg)](https://pkg.go.dev/github.com/pgx-contrib/pgxcel)
 [![License](https://img.shields.io/github/license/pgx-contrib/pgxcel)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.25-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev)
 
 `pgxcel` converts a checked [CEL](https://github.com/google/cel-go) AST into
 a Postgres `WHERE` fragment with positional bind placeholders. It is
