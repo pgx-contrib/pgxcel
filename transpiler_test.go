@@ -882,4 +882,28 @@ var _ = Describe("parsing helpers", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(v).To(Equal(90 * time.Minute))
 	})
+
+	It("ignores nil options in Where", func() {
+		ast := mustCompile(`name == "Alice"`, cel.Variable("name", cel.StringType))
+		where, args, err := Where(ast, nil, WithColumns(map[string]string{"name": "name"}), nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(where).To(Equal(`"name" = $1`))
+		Expect(args).To(Equal([]any{"Alice"}))
+	})
+
+	It("returns false from isBoolType when type is nil", func() {
+		Expect(isBoolType(nil)).To(BeFalse())
+	})
+
+	DescribeTable("rejects empty column names or segments",
+		func(col, errSubstr string) {
+			ast := mustCompile(`name == "Alice"`, cel.Variable("name", cel.StringType))
+			_, _, err := Where(ast, WithColumns(map[string]string{"name": col}))
+			Expect(err).To(MatchError(ContainSubstring(errSubstr)))
+		},
+		Entry("empty column", "", "empty column name"),
+		Entry("leading dot", ".name", "empty identifier segment"),
+		Entry("trailing dot", "users.", "empty identifier segment"),
+		Entry("double dot", "users..name", "empty identifier segment"),
+	)
 })

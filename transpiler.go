@@ -112,7 +112,9 @@ func Where(ast *cel.Ast, opts ...Option) (string, []any, error) {
 	}
 	cfg := config{paramOffset: 1}
 	for _, opt := range opts {
-		opt(&cfg)
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 	if cfg.paramOffset < 1 {
 		return "", nil, fmt.Errorf("pgxcel: param offset must be at least 1, got %d", cfg.paramOffset)
@@ -135,6 +137,9 @@ type transpiler struct {
 
 // isBoolType reports whether t is bool, nullable bool or dyn.
 func isBoolType(t *types.Type) bool {
+	if t == nil {
+		return false
+	}
 	return t.IsExactType(types.BoolType) ||
 		t.IsExactType(types.NewNullableType(types.BoolType)) ||
 		t.Kind() == types.DynKind
@@ -271,7 +276,7 @@ func (t *transpiler) transpileIdent(e *exprpb.Expr) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown field %q", path)
 	}
-	return quoteIdent(col), nil
+	return quoteIdent(col)
 }
 
 // identPath reconstructs a dotted path (e.g. "address.city") from a
@@ -643,12 +648,19 @@ func parseDuration(s string) (any, error) {
 
 // quoteIdent quotes each dot-separated segment of a column path as a
 // Postgres identifier. Embedded double quotes are escaped by doubling,
-// matching pg_quote_ident semantics.
-func quoteIdent(path string) string {
+// matching pg_quote_ident semantics. Empty column names or empty
+// dot-separated segments are rejected.
+func quoteIdent(path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("empty column name")
+	}
 	parts := strings.Split(path, ".")
 	out := make([]string, len(parts))
 	for i, p := range parts {
+		if p == "" {
+			return "", fmt.Errorf("empty identifier segment in column %q", path)
+		}
 		out[i] = `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
 	}
-	return strings.Join(out, ".")
+	return strings.Join(out, "."), nil
 }
